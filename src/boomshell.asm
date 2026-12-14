@@ -1,6 +1,6 @@
 section .data
     prompt db "Bsh@ ", 0
-    prompt_len equ $ - prompt
+    prompt_len equ $ - prompt - 1   ; exclude the terminating null
     
     bin_prefix db "/bin/", 0
     bin_prefix_len equ $ - bin_prefix - 1
@@ -11,14 +11,23 @@ section .data
 
 section .bss
     cmd_buf resb 256             ; input buffer for user commands
-    path_buf resb 64             ; path buffer for "/bin/command"
-    argv_space resd 10           ; array to store up to 10 argument pointers
+    path_buf resb 256            ; path buffer for "/bin/command" (no overflow)
+    path_buf_end:                ; one-past-the-end marker for bounds checks
+
+    leftover resb 256            ; bytes read past the first newline (pending lines)
+    leftover_len resd 1          ; number of valid bytes in leftover
+    argv_space resd 64           ; array to store up to 64 argument pointers
 
 section .text
     global _start
 
 _start:
 .loop:
+    ; If we already have a pending line buffered from a previous read(),
+    ; use it instead of prompting and reading again.
+    cmp dword [leftover_len], 0
+    jne .use_leftover
+
     ; 1. Print Prompt
     mov eax, 4                  ; sys_write
     mov ebx, 1                  ; stdout
@@ -30,22 +39,63 @@ _start:
     mov eax, 3                  ; sys_read
     mov ebx, 0                  ; stdin
     mov ecx, cmd_buf
-    mov edx, 255                
+    mov edx, 255
     int 0x80
 
-	; EOF handling
-    test eax, eax 	; test if 0, negative or positive
-    jz .handle_eof
-	
-	js .loop ; for read errors
-	
-	; for empty inputs:
-	cmp eax, 1 ; compare with 1 inside eax
-	je .loop
+    ; EOF / error handling
+    test eax, eax
+    jle .handle_eof             ; eax<=0: EOF or read error -> exit
 
+    ; null-terminate the buffer right after the bytes we actually read
+    mov byte [cmd_buf + eax], 0
+    jmp .find_newline
 
-    ; replace newline character (\n) with null-terminator (0)
-    mov byte [cmd_buf + eax - 1], 0
+.use_leftover:
+    ; copy the pending bytes into cmd_buf
+    mov ecx, [leftover_len]
+    mov esi, leftover
+    mov edi, cmd_buf
+    rep movsb
+    mov byte [edi], 0           ; null-terminate
+    mov dword [leftover_len], 0 ; consume the stash
+
+    ; find the first newline and turn it into a null-terminator
+.find_newline:
+    mov esi, cmd_buf
+.scan_line:
+    mov al, [esi]
+    cmp al, 0
+    je .line_ready              ; no newline found (EOF-terminated input)
+    cmp al, 10                  ; '\n'
+    je .strip_newline
+    inc esi
+    jmp .scan_line
+.strip_newline:
+    mov byte [esi], 0
+    ; stash everything after the newline so it survives to the next iteration
+    inc esi                     ; esi -> first byte after '\n'
+    xor ecx, ecx                ; length of the remainder
+.save_tail:
+    mov al, [esi]
+    cmp al, 0
+    je .save_tail_done
+    inc ecx
+    inc esi
+    jmp .save_tail
+.save_tail_done:
+    test ecx, ecx
+    jz .line_ready              ; nothing after the newline
+    ; esi points at the NUL terminator; the remainder starts ecx bytes back
+    mov [leftover_len], ecx
+    sub esi, ecx                ; esi -> first byte of the remainder
+    mov edi, leftover
+    rep movsb
+    mov byte [edi], 0           ; null-terminate the stash
+
+.line_ready:
+    ; bare newline / empty line -> just show the prompt again
+    cmp byte [cmd_buf], 0
+    je .loop
 
     ; tokenising input
     mov esi, cmd_buf            ; Source pointer
@@ -76,6 +126,8 @@ _start:
     je .parse_done
 
     lea eax, [esi + 1]
+    cmp ecx, 63                 ; argv_space holds 64 slots; keep one for NULL
+    jae .next_char              ; argv full -> ignore extra args
     mov [edi], eax              ; save next argument pointer to argv
     add edi, 4
     inc ecx
@@ -136,10 +188,15 @@ _start:
 .copy_cmd:
     mov esi, [argv_space]       ; get first argument string address
 .copy_cmd_loop:
+    cmp edi, path_buf_end       ; bounds check: avoid overflowing path_buf
+    jae .copy_cmd_done
     lodsb
     stosb
     cmp al, 0
     jne .copy_cmd_loop
+.copy_cmd_done:
+    ; ensure the path stays null-terminated if it was truncated
+    mov byte [edi - 1], 0
 
     ; Execute via sys_execve
     mov ebx, path_buf           ; ebx = executable path 

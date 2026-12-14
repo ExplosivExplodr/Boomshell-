@@ -12,6 +12,14 @@ chmod +x install.sh
 ```
 its a really small script, so you can also just run the assembler and linker commands separately
 ```Bash
-nasm -f elf32 boomshell.asm -o boomshell.o # Assemble
-ld -m elf_i386 boomshell.o -o boomshell # Link
+nasm -f elf32 src/boomshell.asm -o build/boomshell.o # Assemble
+ld -m elf_i386 build/boomshell.o -o bin/boomshell    # Link
+```
+
+### Project layout
+```
+src/boomshell.asm   # shell source
+build/              # object files (generated)
+bin/                # linked binary (generated)
+install.sh          # build + install script
 ```
