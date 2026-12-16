@@ -1,7 +1,7 @@
 section .data
     prompt db "Bsh@ ", 0
     prompt_len equ $ - prompt - 1   ; exclude the terminating null
-    
+
     bin_prefix db "/bin/", 0
     bin_prefix_len equ $ - bin_prefix - 1
 
@@ -111,13 +111,13 @@ _start:
     mov al, [esi]
     cmp al, 0
     je .parse_done              ; end of string reached
-    
+
     cmp al, 32                  ; check if character is space (0x20)
     jne .next_char
 
     ; if space is found: set to null and save next address as next argument
     mov byte [esi], 0
-    
+
     ; handle multiple consecutive spaces
     mov al, [esi + 1]
     cmp al, 32
@@ -137,10 +137,10 @@ _start:
     jmp .parse_loop
 
 .parse_done:
-    mov dword [edi], 0          ; terminate argv array with null 
+    mov dword [edi], 0          ; terminate argv array with null
 ; this is necessary
 
-    ; Check for Built-in Commands 
+    ; Check for Built-in Commands
     ;this must run in parent process, NO FORK because they are builtin
     mov esi, [argv_space]       ; Pointer to the first command string
 
@@ -159,9 +159,9 @@ _start:
     ; forking external commands
     mov eax, 2                  ; sys_fork
     int 0x80
-    
+
     cmp eax, 0
-    je .child_process           
+    je .child_process
     js .loop                    ; loop back if fork fails
 
     ; PARENT PROCESS
@@ -171,13 +171,13 @@ _start:
     xor edx, edx                ; options = 0
     xor esi, esi                ; rusage = NULL (Fixes EFAULT)
     int 0x80
-    jmp .loop                   
+    jmp .loop
 
 .child_process:
     ; building command path ("/bin/" + command)
     mov esi, bin_prefix
     mov edi, path_buf
-    
+
 .copy_prefix:
     lodsb
     cmp al, 0
@@ -198,12 +198,14 @@ _start:
     ; ensure the path stays null-terminated if it was truncated
     mov byte [edi - 1], 0
 
+    ; argv[0] should be the program path as invoked, not the bare typed word. Some programs like busybox inspect argv[0]
+    mov dword [argv_space], path_buf
     ; Execute via sys_execve
-    mov ebx, path_buf           ; ebx = executable path 
+    mov ebx, path_buf           ; ebx = executable path
 				; for example "/bin/ls"
     mov ecx, argv_space         ; ecx = argv array pointer
     xor edx, edx                ; edx = envp (NULL)
-    
+
     mov eax, 11                 ; s+ys_execve
     int 0x80
 
@@ -228,7 +230,7 @@ _start:
     mov ebx, [argv_space + 4]   ; ebx = argv[1]
     cmp ebx, 0
     je .loop                    ; if no target directory specified, just loop back
-    
+
     mov eax, 12                 ; sys_chdir (syscall 12)
     int 0x80                    ; execute change directory on parent process
     jmp .loop
